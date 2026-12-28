@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="14" y="14" width="100" height="100" rx="26" fill="#173a27"/>
+  <rect x="20" y="20" width="88" height="88" rx="21" fill="none" stroke="#d7b86e" stroke-width="3" opacity="0.85"/>
+  <!-- Outer lens ring -->
+  <circle cx="64" cy="64" r="28" fill="none" stroke="#faf7ef" stroke-width="5"/>
+  <!-- Subtle shutter corner ticks -->
+  <circle cx="88" cy="40" r="4.5" fill="#d7b86e"/>
+  <!-- Play triangle inside lens -->
+  <polygon points="56,50 80,64 56,78" fill="#d7b86e" stroke="#d7b86e" stroke-width="2" stroke-linejoin="round"/>
+</svg>

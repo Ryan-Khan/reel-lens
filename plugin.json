@@ -1,0 +1,12 @@
+{
+  "name": "reel-lens",
+  "displayName": "Reel Lens",
+  "version": "4.0.0",
+  "description": "10-agent parallel deep video analysis studio for YouTube, Shorts, public Instagram Reels, and local video files: cached yt-dlp/ffmpeg/Pillow/numpy extraction, Hook Score (0-100), FFT BPM & Cut-on-Beat sync, motion curve & fade dips, dHash dedup, color barcode, Most Replayed heatmap peaks, storyboard contact-sheet fallback, and 10 specialist analysts.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run a full 10-agent parallel creative teardown of this YouTube video link",
+    "Break down the hook score, beat sync, retention peaks, thumbnail CTR, and edit rhythm of this Reel URL",
+    "Analyze this Short and adapt the winning format into 3 ready-to-shoot ideas for my brand"
+  ]
+}

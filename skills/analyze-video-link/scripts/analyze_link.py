@@ -56,12 +56,94 @@ except ImportError:
     np = None  # type: ignore
     HAS_NP = False
 
-VERSION = "5.0.0"
+VERSION = "6.0.0"
 
-# Load compiled C11 native DSP kernel (`scripts/native/libreellens_dsp.so`) with safe fallback
+# Load native polyglot backends:
+#   - Rust (`scripts/rust/target/release/reellens-dsp`): multi-core parallel full-video RGB + audio DSP
+#   - Go   (`scripts/go/reellens-fetch`): HTTP/2 pooled storyboard downloads + concurrent ffmpeg frame grabs
+#   - C11  (`scripts/native/libreellens_dsp.so`): zero-spawn in-process dHash64/popcount & fallback DSP
+#   - Node (`scripts/ui/dashboard_builder.mjs`): zero-CDN interactive offline dashboard.html
 _SCRIPT_DIR = Path(__file__).resolve().parent
+_GO_FETCH_BIN = _SCRIPT_DIR / "go" / "reellens-fetch"
+_RUST_DSP_BIN = _SCRIPT_DIR / "rust" / "target" / "release" / "reellens-dsp"
 _C_DSP = None
 _DSP_BACKEND = "numpy-fallback" if HAS_NP else "python-minimal"
+_GO_IO_USED = "python-fallback"
+_LAST_IO_MS = None
+
+
+def _go_download_batch(jobs: list[dict], out_dir: Path, timeout_s: int = 8, max_workers: int = 8) -> dict[str, Path] | None:
+    global _GO_IO_USED, _LAST_IO_MS
+    if not _GO_FETCH_BIN.exists() or not jobs:
+        return None
+    req_file = out_dir / "_go_dl.json"
+    try:
+        req_file.write_text(json.dumps({"timeout_s": timeout_s, "max_workers": max_workers, "jobs": jobs}), encoding="utf-8")
+        r = run([str(_GO_FETCH_BIN), "download", str(req_file)], timeout=timeout_s * 3 + 10)
+        if r.returncode == 0 and r.stdout:
+            data = json.loads(r.stdout)
+            if data.get("ok"):
+                _GO_IO_USED = data.get("backend") or "go-http2-pool"
+                _LAST_IO_MS = data.get("elapsed_ms")
+                return {res["id"]: Path(res["out"]) for res in data.get("results", []) if res.get("ok") and res.get("out")}
+    except Exception:
+        return None
+    finally:
+        req_file.unlink(missing_ok=True)
+    return None
+
+
+def _go_grab_frames(video_path: Path, picks: list[tuple[float, str]], out_dir: Path, max_workers: int = 8) -> list[dict] | None:
+    global _GO_IO_USED, _LAST_IO_MS
+    if not _GO_FETCH_BIN.exists() or not picks:
+        return None
+    req_file = out_dir / "_go_grab.json"
+    jobs = [{"id": str(idx), "time": float(t), "out": str(out_dir / f"frame_{idx:02d}.jpg")} for idx, (t, _tag) in enumerate(picks, 1)]
+    tag_map = {str(idx): (t, tag) for idx, (t, tag) in enumerate(picks, 1)}
+    try:
+        req_file.write_text(json.dumps({"video": str(video_path), "max_workers": max_workers, "jobs": jobs}), encoding="utf-8")
+        r = run([str(_GO_FETCH_BIN), "grab", str(req_file)], timeout=90)
+        if r.returncode == 0 and r.stdout:
+            data = json.loads(r.stdout)
+            if data.get("ok"):
+                _GO_IO_USED = data.get("backend") or "go-ffmpeg-pool"
+                _LAST_IO_MS = data.get("elapsed_ms")
+                out: list[dict] = []
+                for res in data.get("results", []):
+                    if res.get("ok") and res.get("out") and Path(res["out"]).exists():
+                        idx_s = res["id"]
+                        t, tag = tag_map[idx_s]
+                        out.append({"index": int(idx_s), "time": t, "timestamp": fmt_ts(t, ms=True), "label": tag, "path": res["out"]})
+                return out
+    except Exception:
+        return None
+    finally:
+        req_file.unlink(missing_ok=True)
+    return None
+
+
+def _run_rust_dsp(rgb_arr, pcm_arr=None, sr: int = 16000) -> dict | None:
+    if not _RUST_DSP_BIN.exists() or rgb_arr is None or len(rgb_arr) == 0:
+        return None
+    import tempfile
+    _, hh, ww, _ = rgb_arr.shape
+    with tempfile.TemporaryDirectory(prefix="rl_rs_") as td:
+        rgb_p = Path(td) / "frames.rgb"
+        rgb_p.write_bytes(np.ascontiguousarray(rgb_arr, dtype=np.uint8).tobytes())
+        cmd = [str(_RUST_DSP_BIN), "analyze", "--rgb", str(rgb_p), "--w", str(ww), "--h", str(hh)]
+        if pcm_arr is not None and len(pcm_arr) > 0:
+            pcm_p = Path(td) / "audio.f32"
+            pcm_p.write_bytes(np.ascontiguousarray(pcm_arr, dtype=np.float32).tobytes())
+            cmd += ["--pcm", str(pcm_p), "--sr", str(sr)]
+        try:
+            r = run(cmd, timeout=45)
+            if r.returncode == 0 and r.stdout:
+                data = json.loads(r.stdout)
+                if data.get("ok"):
+                    return data
+        except Exception:
+            return None
+    return None
 
 
 def _load_c_dsp():
@@ -668,12 +750,30 @@ def analyze_motion_and_hook_score(
         text_edge = float(np.clip((gx + gy).mean() / 38.0, 0.0, 1.0))
 
     # Full-video motion curve, sharpness & black/white fade-dip detection
+    # Primary engine: Multi-threaded Rust (`reellens-dsp` across all cores); fallback: C11 ctypes -> NumPy
     fade_dips: list[dict] = []
     full_motion_val = 0.0
     peak_motion_t = 0.0
     static_pct = 0.0
+    rust_res = None
+    active_backend = _DSP_BACKEND
+    pcm_for_audio = None
+    if has_audio:
+        pcm_tmp = _grab_mono_pcm(video_path, sr=16000, max_sec=min(180.0, max(3.0, duration)))
+        if pcm_tmp is not None and len(pcm_tmp) >= 1600:
+            pcm_for_audio = pcm_tmp
+
     if full_frames is not None and len(full_frames) >= 2:
-        if c_lib is not None:
+        rust_res = _run_rust_dsp(full_frames, pcm_for_audio, sr=16000)
+        if rust_res is not None:
+            active_backend = rust_res.get("backend") or "rust-mt"
+            f_diffs = np.array(rust_res["diffs"][1:], dtype=np.float32)
+            luma_seq = np.array(rust_res["luma"], dtype=np.float32)
+            avg_sharpness = round(float(rust_res.get("avg_sharpness") or 0.0), 2)
+            if pcm_for_audio is not None:
+                audio_zcr = round(float(rust_res.get("zcr") or 0.0), 4)
+                audio_bands3 = rust_res.get("bands")
+        elif c_lib is not None:
             f_diffs_all, luma_seq, sharp_seq, _, _, _, _ = _c_rgb_stats(full_frames)
             f_diffs = f_diffs_all[1:]
             avg_sharpness = round(float(sharp_seq.mean()), 2)
@@ -694,11 +794,13 @@ def analyze_motion_and_hook_score(
     # 2. Audio hook punch, 3-band crossover energy (bass/mid/high), ZCR & consistency
     hook_audio = 0.5
     audio_consistency = 0.5
-    if has_audio:
-        pcm = _grab_mono_pcm(video_path, sr=16000, max_sec=min(180.0, max(3.0, duration)))
-        if pcm is not None and len(pcm) >= 1600:
-            h_seg = pcm[: int(hook_dur * 16000)]
-            hook_audio = float(np.clip(np.sqrt(np.mean(h_seg ** 2)) / 0.28, 0.0, 1.0))
+    if pcm_for_audio is not None:
+        pcm = pcm_for_audio
+        h_seg = pcm[: int(hook_dur * 16000)]
+        hook_audio = float(np.clip(np.sqrt(np.mean(h_seg ** 2)) / 0.28, 0.0, 1.0))
+        if rust_res is not None:
+            audio_consistency = float(rust_res.get("audio_consistency") or 0.5)
+        else:
             n_win = max(1, int(len(pcm) // 16000))
             if c_lib is not None:
                 pcm_c = np.ascontiguousarray(pcm, dtype=np.float32)
@@ -723,7 +825,7 @@ def analyze_motion_and_hook_score(
             peak_rms = max(float(rms.max()), 1e-6)
             drops = [(float(rms[i]) - float(rms[i + 1])) / peak_rms for i in range(len(rms) - 1)]
             audio_consistency = float(np.clip(1.0 - max([0.0] + drops), 0.0, 1.0))
-    dsp_ms = round((time.perf_counter() - dsp_t0) * 1000.0, 2)
+    dsp_ms = round(float(rust_res.get("dsp_ms")) if rust_res is not None else (time.perf_counter() - dsp_t0) * 1000.0, 2)
 
     # 3. Weighted 0–100 score
     cuts_per_10s = (pacing.get("total_cuts", 0) / max(duration, 0.1)) * 10.0
@@ -775,8 +877,9 @@ def analyze_motion_and_hook_score(
         "avg_sharpness": avg_sharpness,
         "audio_band_ratios": audio_bands3,
         "audio_zcr": audio_zcr,
-        "dsp_backend": _DSP_BACKEND,
+        "dsp_backend": active_backend,
         "dsp_ms": dsp_ms,
+        "scene_chi2_max": round(float(max(rust_res["chi2"])), 3) if (rust_res and rust_res.get("chi2")) else None,
     }
     return hook_score, motion_profile
 
@@ -1032,14 +1135,22 @@ def fetch_storyboard_frames(meta: dict, out_dir: Path, duration: float, max_fram
         except Exception:
             return idx, None
 
-    # Sample up to 6 sprite sheets evenly across the entire video
+    # Sample up to 6 sprite sheets evenly across the entire video (Go HTTP/2 pool first!)
     sheet_idxs = (
         list(range(len(frags)))
         if len(frags) <= 6
         else [int(round(i * (len(frags) - 1) / 5)) for i in range(6)]
     )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        fetched = dict(pool.map(dl_frag, [(i, frags[i]) for i in sheet_idxs]))
+    go_jobs = [
+        {"id": str(i), "url": frags[i]["url"], "out": str(out_dir / f"_sb_{i:02d}.jpg")}
+        for i in sheet_idxs if frags[i].get("url")
+    ]
+    go_res = _go_download_batch(go_jobs, out_dir, timeout_s=8, max_workers=6)
+    if go_res is not None:
+        fetched = {int(k): v for k, v in go_res.items()}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            fetched = dict(pool.map(dl_frag, [(i, frags[i]) for i in sheet_idxs]))
 
     candidates: list[tuple[float, Image.Image]] = []
     for s_idx in sheet_idxs:
@@ -1228,7 +1339,7 @@ def main() -> int:
             return 2
 
     out_dir = Path(args.out_dir).expanduser().resolve()
-    cache_key = hashlib.sha1(f"v50|{url}|{args.max_frames}|{args.scene_threshold}|{args.lang}|{args.no_video}".encode()).hexdigest()[:16]
+    cache_key = hashlib.sha1(f"v60|{url}|{args.max_frames}|{args.scene_threshold}|{args.lang}|{args.no_video}".encode()).hexdigest()[:16]
     cache_dir = Path.home() / ".cache" / "reel-lens" / cache_key
     if not args.fresh and (cache_dir / "report.json").exists():
         age_s = time.time() - (cache_dir / "report.json").stat().st_mtime
@@ -1306,13 +1417,15 @@ def main() -> int:
             hook_score, motion_profile = f_mh.result()
         max_f = max(4, min(36, args.max_frames))
         picks = select_timestamps(duration, pacing.get("shots", []), max_f)
-        def grab_local(item: tuple[int, tuple[float, str]]) -> dict | None:
-            idx, (t, tag) = item
-            fp = out_dir / f"frame_{idx:02d}.jpg"
-            r = run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(local_input), "-frames:v", "1", "-q:v", "3", "-vf", "scale='min(720,iw)':-2", str(fp)], timeout=45)
-            return {"index": idx, "time": t, "timestamp": fmt_ts(t, ms=True), "label": tag, "path": str(fp)} if r.returncode == 0 and fp.exists() else None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
-            raw_frames = [f for f in pool.map(grab_local, enumerate(picks, 1)) if f is not None]
+        raw_frames = _go_grab_frames(local_input, picks, out_dir, max_workers=min(8, os.cpu_count() or 4))
+        if raw_frames is None:
+            def grab_local(item: tuple[int, tuple[float, str]]) -> dict | None:
+                idx, (t, tag) = item
+                fp = out_dir / f"frame_{idx:02d}.jpg"
+                r = run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(local_input), "-frames:v", "1", "-q:v", "3", "-vf", "scale='min(720,iw)':-2", str(fp)], timeout=45)
+                return {"index": idx, "time": t, "timestamp": fmt_ts(t, ms=True), "label": tag, "path": str(fp)} if r.returncode == 0 and fp.exists() else None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+                raw_frames = [f for f in pool.map(grab_local, enumerate(picks, 1)) if f is not None]
         frames, frames_deduped = dedup_and_filter_frames(raw_frames)
         sheets, palette = analyze_palette_and_build_sheets(frames, out_dir, per_sheet=12)
         frame_source = "video" if frames else None
@@ -1428,22 +1541,24 @@ def main() -> int:
                     hook_score, motion_profile = f_mh.result()
                 max_f = max(4, min(36, args.max_frames))
                 picks = select_timestamps(duration, pacing.get("shots", []), max_f)
-                def grab_frame(item: tuple[int, tuple[float, str]]) -> dict | None:
-                    idx, (t, tag) = item
-                    fp = out_dir / f"frame_{idx:02d}.jpg"
-                    r = run([
-                        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                        "-ss", f"{t:.2f}", "-i", str(video_file),
-                        "-frames:v", "1", "-q:v", "3",
-                        "-vf", "scale='min(720,iw)':-2", str(fp),
-                    ], timeout=45)
-                    if r.returncode == 0 and fp.exists():
-                        return {"index": idx, "time": t, "timestamp": fmt_ts(t, ms=True), "label": tag, "path": str(fp)}
-                    return None
+                raw_frames = _go_grab_frames(video_file, picks, out_dir, max_workers=min(8, os.cpu_count() or 4))
+                if raw_frames is None:
+                    def grab_frame(item: tuple[int, tuple[float, str]]) -> dict | None:
+                        idx, (t, tag) = item
+                        fp = out_dir / f"frame_{idx:02d}.jpg"
+                        r = run([
+                            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                            "-ss", f"{t:.2f}", "-i", str(video_file),
+                            "-frames:v", "1", "-q:v", "3",
+                            "-vf", "scale='min(720,iw)':-2", str(fp),
+                        ], timeout=45)
+                        if r.returncode == 0 and fp.exists():
+                            return {"index": idx, "time": t, "timestamp": fmt_ts(t, ms=True), "label": tag, "path": str(fp)}
+                        return None
 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
-                    res_frames = list(pool.map(grab_frame, enumerate(picks, 1)))
-                raw_frames = [f for f in res_frames if f is not None]
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+                        res_frames = list(pool.map(grab_frame, enumerate(picks, 1)))
+                    raw_frames = [f for f in res_frames if f is not None]
                 frames, frames_deduped = dedup_and_filter_frames(raw_frames)
                 sheets, palette = analyze_palette_and_build_sheets(frames, out_dir, per_sheet=12)
                 frame_source = "video" if frames else None
@@ -1475,11 +1590,15 @@ def main() -> int:
         palette["avg_sharpness"] = motion_profile["avg_sharpness"]
 
     total_ms = int((time.perf_counter() - t0) * 1000)
+    effective_dsp = motion_profile.get("dsp_backend") or _DSP_BACKEND
     report = {
         "ok": True,
         "version": VERSION,
         "engine_telemetry": {
-            "dsp_backend": _DSP_BACKEND,
+            "dsp_backend": effective_dsp,
+            "c11_inproc": "active" if _C_DSP is not None else "fallback",
+            "go_io": _GO_IO_USED,
+            "io_ms": _LAST_IO_MS,
             "dsp_ms": motion_profile.get("dsp_ms"),
             "total_ms": total_ms,
             "ffmpeg_decode": True,
@@ -1557,7 +1676,10 @@ def main() -> int:
         "version": VERSION,
         "cached": False,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
-        "dsp_backend": _DSP_BACKEND,
+        "dsp_backend": effective_dsp,
+        "c11_inproc": "active" if _C_DSP is not None else "fallback",
+        "go_io": _GO_IO_USED,
+        "io_ms": _LAST_IO_MS,
         "dsp_ms": motion_profile.get("dsp_ms"),
         "ui_builder": ui_ver,
         "dashboard_html": dash_path,

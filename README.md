@@ -1,22 +1,24 @@
-# Reel Lens (`v5.0.0`) — Polyglot 10-Agent Video Intelligence Studio
+# Reel Lens (`v6.0.0`) — 6-Engine Polyglot Video Intelligence Studio
 
-Ultra-fast local Antigravity plugin & CLI that analyzes **the entire video** from any **public YouTube video, YouTube Short, Instagram Reel link, or local video file** — **zero API keys required**.
+Ultra-fast local Antigravity plugin & CLI that puts **every language on the exact workload it wins** across **public YouTube videos, YouTube Shorts, Instagram Reels, and local video files** — **zero API keys required**.
 
-## Polyglot Architecture (`v5.0.0`) — Right Language for Each Job
-| Layer | Language | Responsibility |
+## 6-Engine Polyglot Stack (`v6.0.0`)
+| Engine | Language | Assigned Workload |
 |---|---|---|
-| **DSP Kernel** (`scripts/native/reellens_dsp.c` → `libreellens_dsp.so`) | **C11 (`-O3`)** | Single-pass RGB motion/luma/saturation, **Sobel-like edge sharpness**, **χ² color-histogram scene delta**, **64-bit dHash + hardware `popcount`**, **3-band audio crossover (bass `<250 Hz` / mid `250–3k Hz` / high `>3k Hz`)**, **zero-crossing rate**, and half-wave onset flux |
-| **Media Decode & Extraction** (`ffmpeg`, `ffprobe`, `yt-dlp`) | **C / ASM** | Fast container probing, `ebur128` LUFS, `silencedetect`, caption VTT download & parallel storyboard sprites |
-| **Orchestration & Agents** (`analyze_link.py`) | **Python 3** | `ctypes` binding to C11 DSP (auto-compiles with `gcc`; automatic **NumPy/Pillow fallback** when no compiler is present), versioned 24h cache, Hook Score, FFT BPM & Cut-on-Beat sync, contact sheets & 10-agent fan-out |
-| **Interactive Visual Report** (`scripts/ui/dashboard_builder.mjs` → `dashboard.html`) | **Node.js 22 + HTML5/CSS3/Canvas** | Zero-dependency offline interactive dashboard: Hook Score gauge, retention/motion canvas chart, 3-band audio spectrum, clickable hex palette, color barcode, searchable transcript & contact-sheet gallery |
+| **Multi-Core DSP** (`scripts/rust/src/main.rs`) | **Rust `1.101.0` (`--release`, LTO, 12 threads)** | Parallel full-video RGB motion curve, Rec.709 luma/fade dips, edge sharpness, HSV saturation, mean RGB, `dHash` near-dup count, **χ² color-histogram scene cuts**, ZCR, 1s RMS consistency & 3-band audio crossover (`bass`/`mid`/`high`) |
+| **Concurrent I/O & Frame Pool** (`scripts/go/main.go`) | **Go `1.27.5` (stdlib HTTP/2 + goroutines)** | Connection-pooled parallel storyboard sprite downloads (`go-http2-pool`) + bounded goroutine `ffmpeg` keyframe extraction (`go-ffmpeg-pool`) |
+| **Zero-Spawn In-Proc Hot Path** (`scripts/native/reellens_dsp.c`) | **C11 (`-O3`, `20 KB` `.so`)** | In-process `ctypes` `dHash64` + hardware `popcount` frame dedup & backup DSP kernel |
+| **Media Decode** (`ffmpeg 8`, `ffprobe`, `yt-dlp`) | **C / ASM** | Container probing, `ebur128` LUFS, `silencedetect`, captions & stream metadata |
+| **Orchestration & Agents** (`analyze_link.py`) | **Python 3** | Pipeline coordination, 24h versioned cache, Hook Score (0–100), FFT BPM & Cut-on-Beat sync, Pillow contact sheets/barcode, automatic graceful fallbacks & 10-agent parallel fan-out |
+| **Interactive Visual Report** (`scripts/ui/dashboard_builder.mjs`) | **Node.js 22 + HTML5/CSS3/Canvas** | Zero-CDN offline `dashboard.html`: Hook Score dial, retention/motion curve, 3-band audio bars, clickable hex palette, color barcode, searchable transcript & contact-sheet gallery |
 
-## What's New in `v5.0.0`
-- **Native C11 DSP Library (`libreellens_dsp.so`, `20 KB`):** Zero-warning `-O3 -std=c11` kernel called via `ctypes` with automatic safe NumPy/Pillow fallback.
-- **New Signal Metrics:** Per-frame **edge sharpness**, **3-band audio energy (`bass`/`mid`/`high`)**, **zero-crossing rate (`zcr`)**, **motion curve series**, and **χ² histogram scene delta** helper.
-- **Interactive Offline `dashboard.html`:** Generated automatically beside `report.md` via Node.js (`v22`) — zero CDN dependencies.
-- **Engine Telemetry:** Every `report.json` / `report.md` records `dsp_backend` (`c11-native` vs `numpy-fallback`), `dsp_ms`, `ui_builder`, and `total_ms`.
-
-## What's Included from `v4.0.0`
+## Build Native Engines
+```bash
+(cd skills/analyze-video-link/scripts/go && go build -ldflags="-s -w" -o reellens-fetch .)
+(cd skills/analyze-video-link/scripts/rust && cargo build --release)
+make -C skills/analyze-video-link/scripts/native
+```
+*(All native binaries have automatic Python/NumPy/Pillow fallbacks if not yet compiled on a new machine.)*
 - **Measured 0–100 Hook & Pacing Score:** Pixel + audio-measured scoring across first-3s motion, audio punch, brightness, cut speed, volume consistency, and text-overlay edge density — with concrete actionable fixes.
 - **Pure-NumPy Beat Sync & Tempo Analysis:** FFT spectral-flux onset envelope, autocorrelation BPM refinement, percussive energy ratio, and **Cut-on-Beat sync ratio vs chance baseline** (zero `librosa`/`scipy` needed).
 - **Motion Profile & Fade/Flash Detection:** Full-video motion curve, static-shot %, peak-motion timestamp, and black/white fade-dip detection.

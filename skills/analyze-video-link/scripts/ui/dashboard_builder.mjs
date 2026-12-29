@@ -131,6 +131,9 @@ app.innerHTML = \`
       <div class="eyebrow">
         <span>Reel Lens v\${esc(D.version)}</span>
         <span class="pill">\${esc(backend.toUpperCase())} DSP</span>
+        \${D.telemetry.c11_inproc === "active" ? \`<span class="pill">C11 DHASH</span>\` : ""}
+        \${D.telemetry.go_io && D.telemetry.go_io.startsWith("go") ? \`<span class="pill">\${esc(D.telemetry.go_io.toUpperCase())}</span>\` : ""}
+        \${D.telemetry.ui_builder && D.telemetry.ui_builder !== "none" ? \`<span class="pill">\${esc(D.telemetry.ui_builder.toUpperCase())}</span>\` : ""}
         \${D.frameSource ? \`<span class="pill">FRAMES: \${esc(D.frameSource.toUpperCase())}</span>\` : ""}
         \${D.telemetry.total_ms != null ? \`<span class="pill">\${D.telemetry.total_ms} ms</span>\` : ""}
       </div>

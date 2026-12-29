@@ -9,3 +9,5 @@ reel-lens-out/
 *.so
 __pycache__/
 *.pyc
+reellens-fetch
+target/

@@ -1,11 +1,11 @@
 ---
 name: analyze-video-link
-description: Polyglot 10-agent video analysis studio (C11 DSP + FFmpeg 8 + Python 3 + Node.js 22 interactive dashboard.html) for YouTube videos, Shorts, public Instagram Reels, and local video files. Computes native C11 motion/sharpness/3-band audio/ZCR/dHash, Hook Score (0-100), FFT BPM & Cut-on-Beat sync, color barcode, Most Replayed heatmap peaks, and storyboard fallback, then fans out across 10 specialized parallel subagents.
+description: 6-engine polyglot 10-agent video analysis studio (Rust 12-thread DSP + Go HTTP/2 & ffmpeg pool + C11 in-process dHash + FFmpeg 8 + Python 3 + Node.js 22 interactive dashboard.html) for YouTube, Shorts, public Instagram Reels, and local video files.
 ---
 
-# Analyze Video Link (`reel-lens` v5.0 — Polyglot 10-Agent Studio)
+# Analyze Video Link (`reel-lens` v6.0 — 6-Engine Polyglot Studio)
 
-Runs a **polyglot pipeline** — **C11 DSP kernel** (`libreellens_dsp.so`) + **FFmpeg 8** + **Python 3** (safe NumPy fallback) + **Node.js 22 interactive `dashboard.html`** — then fans out across the **10 bundled specialist subagents** in parallel (`Model: "flash"`).
+Runs a **6-engine polyglot pipeline** — **Rust (`12-thread` release DSP)** + **Go (HTTP/2 & `ffmpeg` goroutine pool)** + **C11 (in-process `dHash64`/`popcount`)** + **FFmpeg 8** + **Python 3** + **Node.js 22 interactive `dashboard.html`** — then fans out across the **10 bundled specialist subagents** in parallel (`Model: "flash"`).
 
 ## Step 1 — Fast Parallel Local Extraction
 

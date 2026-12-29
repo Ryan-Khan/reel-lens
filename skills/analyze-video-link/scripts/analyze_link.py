@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
-Reel Lens v4.0 — Deep Full-Video Analyzer for YouTube, Shorts, public Instagram Reels & local videos.
-Powered locally by `yt-dlp`, `ffmpeg`, `ffprobe`, `Pillow`, and optional `numpy` (zero API keys needed).
+Reel Lens v5.0 — Polyglot Deep Video Analyzer (C11 DSP + FFmpeg 8 + Python 3 + Node.js 22 HTML5 Dashboard).
+Powered locally with zero API keys:
+  - C11 (`libreellens_dsp.so`): single-pass RGB stats, edge sharpness, 64-bit dHash/popcount,
+    3-band biquad audio split (bass/mid/high), zero-crossing rate & onset envelope
+  - FFmpeg 8 / ffprobe / yt-dlp: container decode, ebur128 loudness, silence, VTT captions, storyboards
+  - Python 3 (ctypes + Pillow/NumPy fallback): orchestration, 24h cache, Hook Score, beat sync, contact sheets
+  - Node.js 22 (`dashboard_builder.mjs`): self-contained offline interactive `dashboard.html`
 
 Extracts across the ENTIRE video:
   1. Full metadata, chapters, hashtags & engagement ratios
@@ -21,6 +26,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import ctypes
 import glob
 import hashlib
 import html
@@ -50,7 +56,82 @@ except ImportError:
     np = None  # type: ignore
     HAS_NP = False
 
-VERSION = "4.0.0"
+VERSION = "5.0.0"
+
+# Load compiled C11 native DSP kernel (`scripts/native/libreellens_dsp.so`) with safe fallback
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_C_DSP = None
+_DSP_BACKEND = "numpy-fallback" if HAS_NP else "python-minimal"
+
+
+def _load_c_dsp():
+    global _C_DSP, _DSP_BACKEND
+    so_path = _SCRIPT_DIR / "native" / "libreellens_dsp.so"
+    if not so_path.exists():
+        # Optional auto-compile when gcc is present
+        c_src = _SCRIPT_DIR / "native" / "reellens_dsp.c"
+        if c_src.exists() and shutil.which("gcc"):
+            try:
+                subprocess.run(
+                    ["gcc", "-O3", "-std=c11", "-fPIC", str(c_src), "-o", str(so_path), "-shared", "-lm"],
+                    capture_output=True, timeout=20,
+                )
+            except Exception:
+                return None
+    if not so_path.exists():
+        return None
+    try:
+        lib = ctypes.CDLL(str(so_path))
+        lib.rl_abi_version.restype = ctypes.c_int
+        if lib.rl_abi_version() != 500:
+            return None
+        fp = ctypes.POINTER(ctypes.c_float)
+        u8p = ctypes.POINTER(ctypes.c_uint8)
+        lib.rl_rgb_stats.argtypes = [u8p, ctypes.c_int, ctypes.c_int, ctypes.c_int, fp, fp, fp, fp, fp, fp, fp]
+        lib.rl_dhash64.argtypes = [u8p, ctypes.c_int, ctypes.c_int]
+        lib.rl_dhash64.restype = ctypes.c_uint64
+        lib.rl_hamming64.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+        lib.rl_hamming64.restype = ctypes.c_int
+        lib.rl_chi2_hist_delta.argtypes = [u8p, u8p, ctypes.c_int, ctypes.c_int]
+        lib.rl_chi2_hist_delta.restype = ctypes.c_float
+        lib.rl_audio_features.argtypes = [fp, ctypes.c_int, ctypes.c_int, fp, ctypes.c_int, fp, fp, fp, ctypes.c_int, ctypes.c_int]
+        _C_DSP = lib
+        _DSP_BACKEND = "c11-native"
+        return lib
+    except Exception:
+        return None
+
+
+_load_c_dsp()
+
+
+def _find_node() -> str | None:
+    for cand in (shutil.which("node"), str(Path.home() / ".local" / "node" / "bin" / "node")):
+        if cand and Path(cand).exists():
+            return cand
+    return None
+
+
+def _build_dashboard(report_path: Path, out_dir: Path) -> tuple[str | None, str]:
+    node = _find_node()
+    builder = _SCRIPT_DIR / "ui" / "dashboard_builder.mjs"
+    if not node or not builder.exists():
+        return None, "none"
+    dash_path = out_dir / "dashboard.html"
+    try:
+        r = run([node, str(builder), str(report_path), str(dash_path)], timeout=20)
+        if r.returncode == 0 and dash_path.exists():
+            ver = "node"
+            try:
+                nv = run([node, "--version"], timeout=5)
+                if nv.returncode == 0:
+                    ver = f"node-{nv.stdout.strip()}"
+            except Exception:
+                pass
+            return str(dash_path), ver
+    except Exception:
+        pass
+    return None, "none"
 
 ALLOWED_HOSTS = (
     "youtube.com",
@@ -541,34 +622,76 @@ def analyze_motion_and_hook_score(
     if hook_frames is None or len(hook_frames) == 0:
         return {"available": False}, {"available": False}
 
-    # 1. Visual motion, brightness punch, edge density (proxy for captions/text overlays)
-    h_diffs = np.abs(hook_frames[1:].astype(np.float32) - hook_frames[:-1].astype(np.float32)).mean() if len(hook_frames) > 1 else 0.0
-    hook_motion = float(np.clip(h_diffs / 8.5, 0.0, 1.0))
-    hook_luma = float(np.clip(hook_frames.astype(np.float32).mean() / 255.0, 0.0, 1.0))
-    hook_gray = hook_frames.astype(np.float32).mean(axis=3)
-    gx = np.abs(np.diff(hook_gray, axis=2)).mean(axis=(1, 2))
-    gy = np.abs(np.diff(hook_gray, axis=1)).mean(axis=(1, 2))
-    text_edge = float(np.clip((gx + gy).mean() / 38.0, 0.0, 1.0))
+    # 1. Visual motion, brightness punch, edge density (single-pass C11 SIMD kernel when available!)
+    dsp_t0 = time.perf_counter()
+    c_lib = _C_DSP
+    avg_sharpness = None
+    audio_bands3 = None
+    audio_zcr = None
+    motion_curve: list[float] = []
 
-    # Full-video motion curve & black/white fade-dip detection
+    def _c_rgb_stats(arr):
+        nf, hh, ww, _ = arr.shape
+        buf = np.ascontiguousarray(arr, dtype=np.uint8)
+        diffs = np.zeros(nf, dtype=np.float32)
+        luma = np.zeros(nf, dtype=np.float32)
+        sharp = np.zeros(nf, dtype=np.float32)
+        sat = np.zeros(nf, dtype=np.float32)
+        mr = np.zeros(nf, dtype=np.float32)
+        mg = np.zeros(nf, dtype=np.float32)
+        mb = np.zeros(nf, dtype=np.float32)
+        c_lib.rl_rgb_stats(
+            buf.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            nf, ww, hh,
+            diffs.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            luma.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sharp.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            sat.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            mr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            mg.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            mb.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return diffs, luma, sharp, sat, mr, mg, mb
+
+    if c_lib is not None:
+        h_diffs_a, h_luma_a, h_sharp_a, _, _, _, _ = _c_rgb_stats(hook_frames)
+        hook_motion = float(np.clip((h_diffs_a[1:].mean() if len(h_diffs_a) > 1 else 0.0) / 8.5, 0.0, 1.0))
+        hook_luma = float(np.clip(h_luma_a.mean() / 255.0, 0.0, 1.0))
+        text_edge = float(np.clip(h_sharp_a.mean() / 38.0, 0.0, 1.0))
+    else:
+        h_diffs = np.abs(hook_frames[1:].astype(np.float32) - hook_frames[:-1].astype(np.float32)).mean() if len(hook_frames) > 1 else 0.0
+        hook_motion = float(np.clip(h_diffs / 8.5, 0.0, 1.0))
+        hook_luma = float(np.clip(hook_frames.astype(np.float32).mean() / 255.0, 0.0, 1.0))
+        hook_gray = hook_frames.astype(np.float32).mean(axis=3)
+        gx = np.abs(np.diff(hook_gray, axis=2)).mean(axis=(1, 2))
+        gy = np.abs(np.diff(hook_gray, axis=1)).mean(axis=(1, 2))
+        text_edge = float(np.clip((gx + gy).mean() / 38.0, 0.0, 1.0))
+
+    # Full-video motion curve, sharpness & black/white fade-dip detection
     fade_dips: list[dict] = []
     full_motion_val = 0.0
     peak_motion_t = 0.0
     static_pct = 0.0
     if full_frames is not None and len(full_frames) >= 2:
-        f_diffs = np.abs(full_frames[1:].astype(np.float32) - full_frames[:-1].astype(np.float32)).mean(axis=(1, 2, 3))
+        if c_lib is not None:
+            f_diffs_all, luma_seq, sharp_seq, _, _, _, _ = _c_rgb_stats(full_frames)
+            f_diffs = f_diffs_all[1:]
+            avg_sharpness = round(float(sharp_seq.mean()), 2)
+        else:
+            f_diffs = np.abs(full_frames[1:].astype(np.float32) - full_frames[:-1].astype(np.float32)).mean(axis=(1, 2, 3))
+            luma_seq = full_frames.astype(np.float32).mean(axis=(1, 2, 3))
         full_motion_val = float(np.clip(f_diffs.mean() / 12.0, 0.0, 1.0))
+        motion_curve = [round(float(np.clip(v / 12.0, 0.0, 1.0)) * 100.0, 1) for v in f_diffs[:240]]
         peak_idx = int(np.argmax(f_diffs))
         peak_motion_t = round((peak_idx + 1) * 0.5, 1)
         static_pct = round(float((f_diffs < 2.2).mean() * 100.0), 1)
-        luma_seq = full_frames.astype(np.float32).mean(axis=(1, 2, 3))
         for i, lm in enumerate(luma_seq):
             if lm < 14.0 or lm > 242.0:
                 t = round(i * 0.5, 1)
                 if not fade_dips or t - fade_dips[-1]["at"] >= 1.5:
                     fade_dips.append({"at": t, "kind": "fade-black" if lm < 14.0 else "flash-white"})
 
-    # 2. Audio hook punch & energy consistency across 1s windows
+    # 2. Audio hook punch, 3-band crossover energy (bass/mid/high), ZCR & consistency
     hook_audio = 0.5
     audio_consistency = 0.5
     if has_audio:
@@ -577,10 +700,30 @@ def analyze_motion_and_hook_score(
             h_seg = pcm[: int(hook_dur * 16000)]
             hook_audio = float(np.clip(np.sqrt(np.mean(h_seg ** 2)) / 0.28, 0.0, 1.0))
             n_win = max(1, int(len(pcm) // 16000))
-            rms = np.array([float(np.sqrt(np.mean(pcm[i * 16000 : (i + 1) * 16000] ** 2))) for i in range(n_win)])
+            if c_lib is not None:
+                pcm_c = np.ascontiguousarray(pcm, dtype=np.float32)
+                rms = np.zeros(n_win, dtype=np.float32)
+                zcr_arr = np.zeros(1, dtype=np.float32)
+                bands = np.zeros(3, dtype=np.float32)
+                hop = 512
+                n_flux = max(1, len(pcm_c) // hop)
+                flux_arr = np.zeros(n_flux, dtype=np.float32)
+                c_lib.rl_audio_features(
+                    pcm_c.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    len(pcm_c), 16000,
+                    rms.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), n_win,
+                    zcr_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    bands.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    flux_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), hop, n_flux,
+                )
+                audio_zcr = round(float(zcr_arr[0]), 4)
+                audio_bands3 = {"bass": round(float(bands[0]), 3), "mid": round(float(bands[1]), 3), "high": round(float(bands[2]), 3)}
+            else:
+                rms = np.array([float(np.sqrt(np.mean(pcm[i * 16000 : (i + 1) * 16000] ** 2))) for i in range(n_win)])
             peak_rms = max(float(rms.max()), 1e-6)
-            drops = [(rms[i] - rms[i + 1]) / peak_rms for i in range(len(rms) - 1)]
+            drops = [(float(rms[i]) - float(rms[i + 1])) / peak_rms for i in range(len(rms) - 1)]
             audio_consistency = float(np.clip(1.0 - max([0.0] + drops), 0.0, 1.0))
+    dsp_ms = round((time.perf_counter() - dsp_t0) * 1000.0, 2)
 
     # 3. Weighted 0–100 score
     cuts_per_10s = (pacing.get("total_cuts", 0) / max(duration, 0.1)) * 10.0
@@ -628,12 +771,22 @@ def analyze_motion_and_hook_score(
             "calm / locked-tripod / talking head"
         ),
         "fade_dips": fade_dips[:15],
+        "curve": motion_curve,
+        "avg_sharpness": avg_sharpness,
+        "audio_band_ratios": audio_bands3,
+        "audio_zcr": audio_zcr,
+        "dsp_backend": _DSP_BACKEND,
+        "dsp_ms": dsp_ms,
     }
     return hook_score, motion_profile
 
 
 def _compute_dhash_int(im: "Image.Image") -> int:
-    """64-bit difference hash (9x8 grayscale horizontal gradients) for fast dedup."""
+    """64-bit difference hash (native C11 bilinear kernel when loaded, Pillow fallback)."""
+    if _C_DSP is not None and HAS_NP:
+        rgb = np.ascontiguousarray(im.convert("RGB"), dtype=np.uint8)
+        h, w, _ = rgb.shape
+        return int(_C_DSP.rl_dhash64(rgb.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)), w, h))
     g = im.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
     px = list(g.get_flattened_data() if hasattr(g, "get_flattened_data") else g.getdata())
     bits = 0
@@ -1031,6 +1184,15 @@ def write_markdown_report(report: dict, path: Path) -> None:
     if report.get("contact_sheets"):
         src_note = " (from public YouTube storyboard sprites)" if report.get("frame_source") == "storyboard" else ""
         lines += ["", f"## Visual Contact Sheets{src_note}"] + [f"- `{s}`" for s in report["contact_sheets"]]
+    tel = report.get("engine_telemetry") or {}
+    if tel:
+        lines += [
+            "",
+            "## Polyglot Engine Telemetry",
+            f"- **DSP Kernel:** `{tel.get('dsp_backend')}` (`{tel.get('dsp_ms')} ms`)",
+            f"- **UI Builder:** `{tel.get('ui_builder')}`" + (f" → `{report.get('dashboard_html')}`" if report.get("dashboard_html") else ""),
+            f"- **Total runtime:** `{tel.get('total_ms')} ms`",
+        ]
     if report.get("warnings"):
         lines += ["", "## Warnings"] + [f"- {w}" for w in report["warnings"]]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1066,7 +1228,7 @@ def main() -> int:
             return 2
 
     out_dir = Path(args.out_dir).expanduser().resolve()
-    cache_key = hashlib.sha1(f"v40|{url}|{args.max_frames}|{args.scene_threshold}|{args.lang}|{args.no_video}".encode()).hexdigest()[:16]
+    cache_key = hashlib.sha1(f"v50|{url}|{args.max_frames}|{args.scene_threshold}|{args.lang}|{args.no_video}".encode()).hexdigest()[:16]
     cache_dir = Path.home() / ".cache" / "reel-lens" / cache_key
     if not args.fresh and (cache_dir / "report.json").exists():
         age_s = time.time() - (cache_dir / "report.json").stat().st_mtime
@@ -1078,12 +1240,15 @@ def main() -> int:
             cached_sheets = sorted(str(p) for p in out_dir.glob("sheet_*.jpg"))
             cached_palette = str(out_dir / "palette.png") if (out_dir / "palette.png").exists() else None
             cached_barcode = str(out_dir / "barcode.png") if (out_dir / "barcode.png").exists() else None
+            cached_dash = str(out_dir / "dashboard.html") if (out_dir / "dashboard.html").exists() else None
             hm_cached = cached.get("retention_heatmap") or {}
             print(json.dumps({
                 "ok": True,
                 "version": VERSION,
                 "cached": True,
                 "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                "dsp_backend": (cached.get("engine_telemetry") or {}).get("dsp_backend"),
+                "dashboard_html": cached_dash,
                 "frame_source": cached.get("frame_source"),
                 "heatmap_peaks": len(hm_cached.get("top_peaks") or []),
                 "report_json": str(out_dir / "report.json"),
@@ -1302,9 +1467,24 @@ def main() -> int:
     likes = meta.get("like_count")
     like_rate = round((likes / views) * 100, 2) if views and likes else None
 
+    # Propagate C11-measured audio bands, ZCR, and sharpness into audio / palette summaries
+    if motion_profile.get("audio_band_ratios") and audio.get("present"):
+        audio["band_ratios"] = motion_profile["audio_band_ratios"]
+        audio["zcr"] = motion_profile.get("audio_zcr")
+    if motion_profile.get("avg_sharpness") is not None and palette:
+        palette["avg_sharpness"] = motion_profile["avg_sharpness"]
+
+    total_ms = int((time.perf_counter() - t0) * 1000)
     report = {
         "ok": True,
         "version": VERSION,
+        "engine_telemetry": {
+            "dsp_backend": _DSP_BACKEND,
+            "dsp_ms": motion_profile.get("dsp_ms"),
+            "total_ms": total_ms,
+            "ffmpeg_decode": True,
+            "ui_builder": "pending",
+        },
         "url": meta.get("webpage_url") or url,
         "frame_source": frame_source,
         "retention_heatmap": heatmap,
@@ -1342,9 +1522,25 @@ def main() -> int:
         "warnings": warnings,
         "out_dir": str(out_dir),
     }
+    # Populate ui_builder before rendering dashboard.html so telemetry matches inside the HTML report
+    node_bin = _find_node()
+    if node_bin:
+        try:
+            nv = run([node_bin, "--version"], timeout=5)
+            report["engine_telemetry"]["ui_builder"] = f"node-{nv.stdout.strip()}" if nv.returncode == 0 else "node"
+        except Exception:
+            report["engine_telemetry"]["ui_builder"] = "node"
     report_path = out_dir / "report.json"
     md_path = out_dir / "report.md"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    dash_path, ui_ver = _build_dashboard(report_path, out_dir)
+    if dash_path:
+        report["dashboard_html"] = dash_path
+        report["engine_telemetry"]["ui_builder"] = ui_ver
+        report["engine_telemetry"]["total_ms"] = int((time.perf_counter() - t0) * 1000)
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        report["engine_telemetry"]["ui_builder"] = "none"
     write_markdown_report(report, md_path)
 
     # Save to 24h local cache so repeat lookups finish in <10ms
@@ -1361,6 +1557,10 @@ def main() -> int:
         "version": VERSION,
         "cached": False,
         "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+        "dsp_backend": _DSP_BACKEND,
+        "dsp_ms": motion_profile.get("dsp_ms"),
+        "ui_builder": ui_ver,
+        "dashboard_html": dash_path,
         "frame_source": frame_source,
         "heatmap_peaks": len(heatmap.get("top_peaks") or []),
         "report_json": str(report_path),

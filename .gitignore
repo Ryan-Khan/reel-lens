@@ -5,3 +5,7 @@ __pycache__/
 .env
 reel-lens-out/
 /tmp/
+
+*.so
+__pycache__/
+*.pyc

@@ -1,8 +1,22 @@
-# Reel Lens (`v4.0.0`) — 10-Agent Parallel Video Intelligence Studio
+# Reel Lens (`v5.0.0`) — Polyglot 10-Agent Video Intelligence Studio
 
 Ultra-fast local Antigravity plugin & CLI that analyzes **the entire video** from any **public YouTube video, YouTube Short, Instagram Reel link, or local video file** — **zero API keys required**.
 
-## What's New in `v4.0.0` (Informed by Deep Open-Source Code Analysis)
+## Polyglot Architecture (`v5.0.0`) — Right Language for Each Job
+| Layer | Language | Responsibility |
+|---|---|---|
+| **DSP Kernel** (`scripts/native/reellens_dsp.c` → `libreellens_dsp.so`) | **C11 (`-O3`)** | Single-pass RGB motion/luma/saturation, **Sobel-like edge sharpness**, **χ² color-histogram scene delta**, **64-bit dHash + hardware `popcount`**, **3-band audio crossover (bass `<250 Hz` / mid `250–3k Hz` / high `>3k Hz`)**, **zero-crossing rate**, and half-wave onset flux |
+| **Media Decode & Extraction** (`ffmpeg`, `ffprobe`, `yt-dlp`) | **C / ASM** | Fast container probing, `ebur128` LUFS, `silencedetect`, caption VTT download & parallel storyboard sprites |
+| **Orchestration & Agents** (`analyze_link.py`) | **Python 3** | `ctypes` binding to C11 DSP (auto-compiles with `gcc`; automatic **NumPy/Pillow fallback** when no compiler is present), versioned 24h cache, Hook Score, FFT BPM & Cut-on-Beat sync, contact sheets & 10-agent fan-out |
+| **Interactive Visual Report** (`scripts/ui/dashboard_builder.mjs` → `dashboard.html`) | **Node.js 22 + HTML5/CSS3/Canvas** | Zero-dependency offline interactive dashboard: Hook Score gauge, retention/motion canvas chart, 3-band audio spectrum, clickable hex palette, color barcode, searchable transcript & contact-sheet gallery |
+
+## What's New in `v5.0.0`
+- **Native C11 DSP Library (`libreellens_dsp.so`, `20 KB`):** Zero-warning `-O3 -std=c11` kernel called via `ctypes` with automatic safe NumPy/Pillow fallback.
+- **New Signal Metrics:** Per-frame **edge sharpness**, **3-band audio energy (`bass`/`mid`/`high`)**, **zero-crossing rate (`zcr`)**, **motion curve series**, and **χ² histogram scene delta** helper.
+- **Interactive Offline `dashboard.html`:** Generated automatically beside `report.md` via Node.js (`v22`) — zero CDN dependencies.
+- **Engine Telemetry:** Every `report.json` / `report.md` records `dsp_backend` (`c11-native` vs `numpy-fallback`), `dsp_ms`, `ui_builder`, and `total_ms`.
+
+## What's Included from `v4.0.0`
 - **Measured 0–100 Hook & Pacing Score:** Pixel + audio-measured scoring across first-3s motion, audio punch, brightness, cut speed, volume consistency, and text-overlay edge density — with concrete actionable fixes.
 - **Pure-NumPy Beat Sync & Tempo Analysis:** FFT spectral-flux onset envelope, autocorrelation BPM refinement, percussive energy ratio, and **Cut-on-Beat sync ratio vs chance baseline** (zero `librosa`/`scipy` needed).
 - **Motion Profile & Fade/Flash Detection:** Full-video motion curve, static-shot %, peak-motion timestamp, and black/white fade-dip detection.
@@ -19,13 +33,15 @@ Ultra-fast local Antigravity plugin & CLI that analyzes **the entire video** fro
 ## Quick Start
 
 ### Requirements
-- Python 3.10+
+- Python 3.10+ (`Pillow` + optional `numpy`)
 - `ffmpeg` and `ffprobe` on `PATH`
 - `yt-dlp` (for URL analysis)
-- Python packages: `Pillow` and optional `numpy` (enables Hook Score, Beat Sync & Motion Profile)
+- Optional **`gcc` / `make`** (compiles `libreellens_dsp.so` C11 native kernel; falls back cleanly to NumPy otherwise)
+- Optional **Node.js 18+** (builds interactive offline `dashboard.html`)
 
 ```bash
 pip install -r requirements.txt
+make -C skills/analyze-video-link/scripts/native
 python3 skills/analyze-video-link/scripts/analyze_link.py "<YouTube-or-IG-Reel-URL-or-local-mp4>" --out-dir ./reel-lens-out --max-frames 24
 ```
 

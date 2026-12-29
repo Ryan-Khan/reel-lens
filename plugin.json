@@ -1,8 +1,8 @@
 {
   "name": "reel-lens",
   "displayName": "Reel Lens",
-  "version": "4.0.0",
-  "description": "10-agent parallel deep video analysis studio for YouTube, Shorts, public Instagram Reels, and local video files: cached yt-dlp/ffmpeg/Pillow/numpy extraction, Hook Score (0-100), FFT BPM & Cut-on-Beat sync, motion curve & fade dips, dHash dedup, color barcode, Most Replayed heatmap peaks, storyboard contact-sheet fallback, and 10 specialist analysts.",
+  "version": "5.0.0",
+  "description": "Polyglot 10-agent video analysis studio (C11 DSP + FFmpeg 8 + Python 3 + Node.js 22 HTML5 Dashboard) for YouTube, Shorts, public Instagram Reels, and local video files: native C11 pixel/audio stats, Sobel sharpness, 3-band biquad spectrum & ZCR, Hook Score (0-100), FFT BPM & Cut-on-Beat sync, dHash/popcount dedup, color barcode, Most Replayed heatmap, storyboard fallback, and interactive offline dashboard.html.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run a full 10-agent parallel creative teardown of this YouTube video link",

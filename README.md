@@ -1,6 +1,12 @@
-# Reel Lens (`v6.0.0`) — 6-Engine Polyglot Video Intelligence Studio
+# Reel Lens v6 — Open-Source Polyglot Video Intelligence Studio
 
-Ultra-fast local Antigravity plugin & CLI that puts **every language on the exact workload it wins** across **public YouTube videos, YouTube Shorts, Instagram Reels, and local video files** — **zero API keys required**.
+[![License: MIT](https://img.shields.io/badge/License-MIT-254032.svg?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v6.0.0-9b4b22.svg?style=flat-square)](https://github.com/Ryan-Khan/reel-lens/releases)
+[![Engines](https://img.shields.io/badge/Stack-Rust%20%7C%20Go%20%7C%20C11%20%7C%20FFmpeg%20%7C%20Python%20%7C%20Node-1b2d24.svg?style=flat-square)](#6-engine-polyglot-stack-v600)
+[![Zero API Keys](https://img.shields.io/badge/API%20Keys-None%20Required-4d7c0f.svg?style=flat-square)](#quick-start)
+
+> **Free, open-source (MIT License), zero-API-key video intelligence.**
+> An ultra-fast local Antigravity plugin & CLI that assigns **six languages to the exact workloads they win** — analyzing **public YouTube videos, YouTube Shorts, Instagram Reels, and local MP4/MOV/WebM files** with real DSP metrics and a 10-agent offline dashboard.
 
 ## 6-Engine Polyglot Stack (`v6.0.0`)
 | Engine | Language | Assigned Workload |
@@ -77,5 +83,7 @@ Architecture and signal-processing ideas in `v4.0.0` were independently implemen
 - [`guimatheus92/mcp-video-analyzer`](https://github.com/guimatheus92/mcp-video-analyzer) (MIT) — perceptual `dHash` frame dedup, black-frame filtering & SSRF/URL hardening patterns
 - [`Sehrish64/reel-hook-analyzer`](https://github.com/Sehrish64/reel-hook-analyzer) (MIT) — transparent pixel+audio Hook Score heuristic & actionable fixes concept
 
-## License
-MIT — see [LICENSE](LICENSE). Respect platform terms of service: Reel Lens does **not** bypass logins, private accounts, or bot/CAPTCHA gates.
+## License — MIT (Open Source)
+Released under the permissive **[MIT License](LICENSE)** — free to use, modify, fork, study, and build on in personal or commercial projects with attribution.
+
+Respect platform terms of service: Reel Lens does **not** bypass logins, private accounts, or bot/CAPTCHA gates.

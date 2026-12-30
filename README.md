@@ -1,3 +1,23 @@
+<!-- rk-archival-hero -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/banner-light.svg" />
+    <img alt="Reel Lens v6 — Open-Source Polyglot Video Intelligence Studio" src="assets/readme/banner-light.svg" width="100%" />
+  </picture>
+</p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-254032.svg?style=flat-square" alt="MIT License" /></a> <a href="https://github.com/Ryan-Khan/reel-lens/releases"><img src="https://img.shields.io/badge/Release-v6.0.0-9b4b22.svg?style=flat-square" alt="v6.0.0" /></a> <img src="https://img.shields.io/badge/Stack-Rust%20%7C%20Go%20%7C%20C11%20%7C%20FFmpeg%20%7C%20Python%20%7C%20Node-1b2d24.svg?style=flat-square" alt="6 Engines" /> <img src="https://img.shields.io/badge/API%20Keys-None%20Required-4d7c0f.svg?style=flat-square" alt="Zero API Keys" />
+</p>
+<p align="center">
+  <a href="https://ryan-khan.github.io/"><strong>Portfolio &amp; Live Trials</strong></a> &middot; <a href="https://github.com/Ryan-Khan"><strong>@Ryan-Khan</strong></a> &middot; <a href="https://github.com/Ryan-Khan/reel-lens/releases/latest"><strong>Latest Release ↗</strong></a>
+</p>
+<p align="center">
+  <img src="assets/readme/preview.webp" alt="Reel Lens contact sheet frames and extracted color palette" width="92%" style="border-radius:10px;" />
+</p>
+
+---
+
 # Reel Lens v6 — Open-Source Polyglot Video Intelligence Studio
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-254032.svg?style=flat-square)](LICENSE)

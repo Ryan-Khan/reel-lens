@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "runs": 5,
+  "timeout": 60,
+  "build": ["make", "-C", "skills/analyze-video-link/scripts/native"],
+  "workloads": [
+    {
+      "id": "cli-help",
+      "workload": "cli-help",
+      "maxIncreasePercent": { "time": 25, "memory": 25 }
+    }
+  ]
+}

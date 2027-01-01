@@ -699,8 +699,13 @@ def analyze_motion_and_hook_score(
     if not HAS_NP or duration <= 0.3:
         return {"available": False}, {"available": False}
     hook_dur = min(3.0, duration)
-    hook_frames = _grab_raw_rgb(video_path, fps=8.0, w=160, h=90, ss=0.0, dur=hook_dur)
-    full_frames = _grab_raw_rgb(video_path, fps=2.0, w=160, h=90, ss=0.0, dur=min(180.0, duration))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as _pool:
+        _f_hook = _pool.submit(_grab_raw_rgb, video_path, fps=8.0, w=160, h=90, ss=0.0, dur=hook_dur)
+        _f_full = _pool.submit(_grab_raw_rgb, video_path, fps=2.0, w=160, h=90, ss=0.0, dur=min(180.0, duration))
+        _f_pcm = _pool.submit(_grab_mono_pcm, video_path, sr=16000, max_sec=min(180.0, max(3.0, duration))) if has_audio else None
+        hook_frames = _f_hook.result()
+        full_frames = _f_full.result()
+        _prefetched_pcm = _f_pcm.result() if _f_pcm is not None else None
     if hook_frames is None or len(hook_frames) == 0:
         return {"available": False}, {"available": False}
 
@@ -759,7 +764,7 @@ def analyze_motion_and_hook_score(
     active_backend = _DSP_BACKEND
     pcm_for_audio = None
     if has_audio:
-        pcm_tmp = _grab_mono_pcm(video_path, sr=16000, max_sec=min(180.0, max(3.0, duration)))
+        pcm_tmp = _prefetched_pcm
         if pcm_tmp is not None and len(pcm_tmp) >= 1600:
             pcm_for_audio = pcm_tmp
 

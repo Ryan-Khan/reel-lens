@@ -1,0 +1,14 @@
+[[workload]]
+name = "py-syntax"
+run = ["python3", "-m", "py_compile", "skills/analyze-video-link/scripts/analyze_link.py"]
+
+[[workload]]
+name = "cli-help"
+run = ["python3", "skills/analyze-video-link/scripts/analyze_link.py", "--help"]
+
+[checks]
+build = ["make", "-C", "skills/analyze-video-link/scripts/native"]
+
+[proof]
+runs = 5
+min_gain = "3%"
